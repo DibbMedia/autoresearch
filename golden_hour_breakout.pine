@@ -1,0 +1,127 @@
+//@version=5
+// =============================================================================
+// Golden Hour Breakout
+// -----------------------------------------------------------------------------
+// Fires a signal when ALL of the following are true on the current bar:
+//   1) Close breaks above the high of the 30-minute opening range
+//      (Opening Range = 09:30 - 10:00 America/New_York).
+//   2) Current bar volume is at least `volMult`x the average volume of the
+//      30-minute opening range.
+//   3) Close is above the session-anchored VWAP.
+//   4) The bar is within the first 2 hours of the regular session
+//      (i.e. before 11:30 America/New_York).
+// =============================================================================
+indicator("Golden Hour Breakout", shorttitle="GHB", overlay=true)
+
+// -----------------------------------------------------------------------------
+// Inputs
+// -----------------------------------------------------------------------------
+volMult      = input.float(1.5, title="Volume Multiplier",
+     minval=0.1, step=0.1,
+     tooltip="Required ratio of current bar volume to the average per-bar volume of the 30-minute opening range.")
+tz           = input.string("America/New_York", title="Session Timezone",
+     tooltip="Timezone used to evaluate session windows. Change only if your symbol trades on a different exchange clock.")
+showORHLine  = input.bool(true, title="Show Opening Range High line")
+showVWAP     = input.bool(true, title="Show VWAP")
+showTriangle = input.bool(true, title="Mark breakout bar with a green triangle")
+showBg       = input.bool(true, title="Highlight background when all conditions are met")
+
+// -----------------------------------------------------------------------------
+// Session windows (Eastern Time, weekdays only)
+// -----------------------------------------------------------------------------
+//   OR window     : 09:30 - 10:00  (the 30-minute opening range)
+//   Signal window : 09:30 - 11:30  (first 2 hours of the regular session)
+//   RTH window    : 09:30 - 16:00  (regular trading hours, used for plotting)
+orSessionSpec     = "0930-1000:23456"
+signalSessionSpec = "0930-1130:23456"
+rthSessionSpec    = "0930-1600:23456"
+
+// time(...) returns na when the bar is outside the requested session.
+inOR     = not na(time(timeframe.period, orSessionSpec,     tz))
+inSignal = not na(time(timeframe.period, signalSessionSpec, tz))
+inRTH    = not na(time(timeframe.period, rthSessionSpec,    tz))
+
+// -----------------------------------------------------------------------------
+// Opening range state (rebuilt fresh on each trading day)
+// -----------------------------------------------------------------------------
+//   orHigh   : highest price seen between 09:30 and 10:00 today
+//   orVolSum : total volume accumulated across the OR bars
+//   orBars   : number of bars that have elapsed in the OR (for averaging)
+var float orHigh   = na
+var float orVolSum = na
+var int   orBars   = 0
+
+// Detect the very first bar of today's opening range. nz() guards against the
+// na value of inOR[1] on the first historical bar.
+prevInOR     = nz(inOR[1], false)
+isFirstORBar = inOR and not prevInOR
+
+if isFirstORBar
+    // Start a brand-new opening range for the day.
+    orHigh   := high
+    orVolSum := volume
+    orBars   := 1
+else if inOR
+    // Still inside the opening range — keep accumulating.
+    orHigh   := math.max(orHigh, high)
+    orVolSum := orVolSum + volume
+    orBars   := orBars + 1
+
+// Average per-bar volume of the opening range.
+orAvgVol = orBars > 0 ? orVolSum / orBars : na
+
+// -----------------------------------------------------------------------------
+// Conditions
+// -----------------------------------------------------------------------------
+// 1) Close above the opening range high, evaluated only after the OR has
+//    finished forming.
+breakout    = not inOR and not na(orHigh) and close > orHigh
+
+// 2) Current bar volume >= volMult x average opening-range volume.
+volumeSurge = not na(orAvgVol) and volume >= orAvgVol * volMult
+
+// 3) Close above the session-anchored VWAP (ta.vwap resets at session start).
+aboveVWAP   = close > ta.vwap
+
+// 4) Within the first 2 hours of the regular session.
+inFirst2H   = inSignal
+
+// All four conditions must hold for the signal to fire.
+signal = breakout and volumeSurge and aboveVWAP and inFirst2H
+
+// -----------------------------------------------------------------------------
+// Plots
+// -----------------------------------------------------------------------------
+// Opening range high line — drawn during RTH after the OR has closed.
+// plot.style_linebr cleanly breaks the line across session boundaries.
+plot(showORHLine and inRTH and not inOR ? orHigh : na,
+     title="Opening Range High",
+     color=color.new(color.orange, 0),
+     linewidth=2,
+     style=plot.style_linebr)
+
+// Session VWAP — used by the condition and shown as a visual reference.
+plot(showVWAP ? ta.vwap : na,
+     title="VWAP",
+     color=color.new(color.blue, 0))
+
+// Green triangle above any bar where all conditions are met.
+plotshape(showTriangle and signal,
+     title="Breakout Signal",
+     style=shape.triangleup,
+     location=location.abovebar,
+     color=color.new(color.green, 0),
+     size=size.small)
+
+// Light-green background highlight when the signal is active.
+bgcolor(showBg and signal ? color.new(color.green, 85) : na,
+     title="Signal Background")
+
+// -----------------------------------------------------------------------------
+// Alert
+// -----------------------------------------------------------------------------
+// alertcondition() fires once per bar by design. The message embeds the
+// symbol, price, and bar time via TradingView's standard placeholders.
+alertcondition(signal,
+     title="Golden Hour Breakout",
+     message='Golden Hour Breakout | Symbol: {{ticker}} | Price: {{close}} | Time: {{time}}')
