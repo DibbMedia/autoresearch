@@ -1,0 +1,112 @@
+//@version=5
+// =============================================================================
+// Heikin Ashi Swing Reversal
+// -----------------------------------------------------------------------------
+// Detects trend-reversal entries on Heikin Ashi charts using the swing-trading
+// pattern from the source video:
+//
+//   1. A run of opposite-color HA bars whose bodies are progressively
+//      shrinking (slowdown phase).
+//   2. The first opposite-color HA candle whose body has NO wick on the
+//      side facing the prior trend:
+//        - Long  : bullish bar with open == low  (no lower wick).
+//        - Short : bearish bar with open == high (no upper wick).
+//
+// Optional higher-timeframe colour filter (current closed HTF HA bar must
+// agree with signal direction). ATR-based stop and reward:risk target.
+//
+// Designed for 1H / 4H / Daily.  Apply this to a chart whose candle type
+// is set to Heikin Ashi.  For trustworthy alerts, set the alert to fire
+// "Once Per Bar Close".
+// =============================================================================
+
+indicator("Heikin Ashi Swing Reversal", shorttitle="HA Swing", overlay=true,
+     max_lines_count=500, max_labels_count=500)
+
+// === INPUTS ==================================================================
+grpSig       = "Signal logic"
+slowdownBars = input.int(3, "Shrinking-body lookback (bars)", minval=2, maxval=8,
+     group=grpSig,
+     tooltip="Number of opposite-colour HA bars that must precede the entry candle. Each one's body must be strictly smaller than the bar before it.")
+useHtf       = input.bool(false, "Filter by higher timeframe", group=grpSig,
+     tooltip="Only allow longs when the most-recent closed higher-TF HA bar is bullish, and shorts when it is bearish.")
+htf          = input.timeframe("240", "Higher timeframe", group=grpSig,
+     tooltip="Suggested pairings: chart 60 -> HTF 240, chart 240 -> HTF D, chart D -> HTF W.")
+
+grpRisk      = "Risk"
+atrLen       = input.int(14, "ATR length", minval=1, group=grpRisk)
+atrMult      = input.float(1.5, "Stop = ATR x", minval=0.1, step=0.1, group=grpRisk)
+rrRatio      = input.float(2.0, "Reward : Risk", minval=0.5, step=0.5, group=grpRisk)
+
+grpVis       = "Visuals"
+showLong     = input.bool(true,  "Show long signals",  group=grpVis)
+showShort    = input.bool(true,  "Show short signals", group=grpVis)
+showLines    = input.bool(true,  "Draw entry / stop / target lines", group=grpVis)
+lineLen      = input.int(20, "Line length (bars)", minval=1, group=grpVis)
+colLong      = input.color(color.new(color.green, 0), "Long colour",  group=grpVis)
+colShort     = input.color(color.new(color.red,   0), "Short colour", group=grpVis)
+
+// === HEIKIN ASHI BAR PROPERTIES =============================================
+// Chart is assumed to already be Heikin Ashi, so we read OHLC directly.
+eps        = syminfo.mintick / 2.0      // float-safety for "zero wick" tests
+isBull     = close > open
+isBear     = close < open
+noLowerWick = math.abs(open - low)  <= eps
+noUpperWick = math.abs(open - high) <= eps
+
+// === SLOWDOWN PHASE: progressively shrinking opposite-colour bodies =========
+shrinkingBear = true   // prior bars are bearish & shrinking -> sets up a LONG
+shrinkingBull = true   // prior bars are bullish & shrinking -> sets up a SHORT
+for i = 1 to slowdownBars
+    bCurr = math.abs(close[i]   - open[i])
+    bPrev = math.abs(close[i+1] - open[i+1])
+    if not (close[i] < open[i]) or not (bCurr < bPrev)
+        shrinkingBear := false
+    if not (close[i] > open[i]) or not (bCurr < bPrev)
+        shrinkingBull := false
+
+// === HIGHER-TIMEFRAME BIAS (optional) =======================================
+// Use [1] inside request.security with lookahead_off to prevent repaint.
+htfClose = request.security(syminfo.tickerid, htf, close[1], lookahead=barmerge.lookahead_off)
+htfOpen  = request.security(syminfo.tickerid, htf, open[1],  lookahead=barmerge.lookahead_off)
+htfBull  = htfClose > htfOpen
+htfBear  = htfClose < htfOpen
+htfOkLong  = not useHtf or htfBull
+htfOkShort = not useHtf or htfBear
+
+// === ENTRY SIGNALS ===========================================================
+longSignal  = isBull and noLowerWick and shrinkingBear and htfOkLong
+shortSignal = isBear and noUpperWick and shrinkingBull and htfOkShort
+
+// === RISK LEVELS (ATR-based) ================================================
+atrVal    = ta.atr(atrLen)
+risk      = atrMult * atrVal
+longStop  = close - risk
+longTgt   = close + risk * rrRatio
+shortStop = close + risk
+shortTgt  = close - risk * rrRatio
+
+// === PLOTS ===================================================================
+plotshape(showLong  and longSignal,  title="BUY",
+     style=shape.labelup,   location=location.belowbar,
+     color=colLong,  textcolor=color.white, text="BUY",  size=size.small)
+plotshape(showShort and shortSignal, title="SELL",
+     style=shape.labeldown, location=location.abovebar,
+     color=colShort, textcolor=color.white, text="SELL", size=size.small)
+
+if showLines and showLong and longSignal
+    line.new(bar_index, close,    bar_index + lineLen, close,    color=color.new(color.gray, 30), style=line.style_dotted)
+    line.new(bar_index, longStop, bar_index + lineLen, longStop, color=color.new(colShort, 30),   style=line.style_dashed)
+    line.new(bar_index, longTgt,  bar_index + lineLen, longTgt,  color=color.new(colLong,  30),   style=line.style_dashed)
+
+if showLines and showShort and shortSignal
+    line.new(bar_index, close,     bar_index + lineLen, close,     color=color.new(color.gray, 30), style=line.style_dotted)
+    line.new(bar_index, shortStop, bar_index + lineLen, shortStop, color=color.new(colShort, 30),   style=line.style_dashed)
+    line.new(bar_index, shortTgt,  bar_index + lineLen, shortTgt,  color=color.new(colLong,  30),   style=line.style_dashed)
+
+// === ALERTS ==================================================================
+// Set alert to "Once Per Bar Close" for non-repainting fills.
+alertcondition(longSignal,  title="HA Long Entry",
+     message="Heikin Ashi long signal on {{ticker}} {{interval}} @ {{close}}")
+alertcondition(shortSignal, title="HA Short Entry",
+     message="Heikin Ashi short signal on {{ticker}} {{interval}} @ {{close}}")
